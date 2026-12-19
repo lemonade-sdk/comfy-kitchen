@@ -1178,7 +1178,7 @@ def int8_linear_multi(
 
     ws = [_aligned(w.to(device=x.device).contiguous()) for w in weights]
     scales = []
-    for w, s in zip(ws, weight_scales):
+    for w, s in zip(ws, weight_scales, strict=True):
         s = s.to(device=x.device, dtype=torch.float32).reshape(-1)
         if s.numel() not in (1, w.shape[0]):
             return None
@@ -1204,7 +1204,7 @@ def int8_linear_multi(
             opt(1, scales), opt(2, scales), int(swiglu), m, k, code, _stream(x))
         if not served:
             parts = []
-            for w, s in zip(ws, scales):
+            for w, s in zip(ws, scales, strict=True):
                 part = torch.empty((m, w.shape[0]), dtype=out_dtype, device=x.device)
                 _C.int8_gemm(_dl(q), _dl(w), _dl(part), _dl(x_scale), _dl(s), 1, None,
                              m, w.shape[0], k, code, _stream(x))

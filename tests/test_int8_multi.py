@@ -5,7 +5,7 @@ each output column must reproduce bit for bit."""
 
 import pytest
 import torch
-import torch.nn.functional as F
+import torch.nn.functional as F  # noqa: N812
 
 import comfy_kitchen as ck
 from comfy_kitchen.tensor import (
@@ -31,7 +31,7 @@ def _gfx1151() -> bool:
 def _weight(n, k, seed, convrot=True, device="cuda"):
     g = torch.Generator(device=device).manual_seed(seed)
     w = (torch.randn(n, k, generator=g, device=device) * 0.02).to(torch.bfloat16)
-    kw = dict(convrot=True, convrot_groupsize=256) if convrot else {}
+    kw = {"convrot": True, "convrot_groupsize": 256} if convrot else {}
     return QuantizedTensor.from_float(w, "TensorWiseINT8Layout", per_channel=True, **kw)
 
 

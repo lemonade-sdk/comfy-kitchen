@@ -10,7 +10,7 @@ _READY = torch.cuda.is_available() and ck.bf16_attention_is_available()
 requires_kernel = pytest.mark.skipif(
     not _READY, reason="requires the HIP extension on a gfx11 (RDNA3/3.5) device")
 
-head_dims = pytest.mark.parametrize("D", ck.BF16_ATTENTION_HEAD_DIMS)
+head_dims = pytest.mark.parametrize("head_dim", ck.BF16_ATTENTION_HEAD_DIMS)
 
 
 def _reference(q, k, v, scale=None):
@@ -65,10 +65,10 @@ def test_head_dims():
     (1, 8, 1, 77, 1000),     # MQA, cross-attention shape
     (1, 18, 18, 1088, 1088),
 ])
-def test_matches_fp32_reference(D, batch, heads, kv_heads, q_len, kv_len):
-    q = _randn(batch, heads, q_len, D, scale=1.5, seed=1)
-    k = _randn(batch, kv_heads, kv_len, D, scale=1.5, seed=2)
-    v = _randn(batch, kv_heads, kv_len, D, seed=3)
+def test_matches_fp32_reference(head_dim, batch, heads, kv_heads, q_len, kv_len):
+    q = _randn(batch, heads, q_len, head_dim, scale=1.5, seed=1)
+    k = _randn(batch, kv_heads, kv_len, head_dim, scale=1.5, seed=2)
+    v = _randn(batch, kv_heads, kv_len, head_dim, seed=3)
     _check(ck.bf16_attention(q, k, v), q, k, v)
 
 
@@ -119,22 +119,22 @@ def test_pack_heads_partial_group_and_fused_pitch():
 
 @requires_kernel
 @head_dims
-def test_output_is_token_major_view(D):
-    q = _randn(2, 3, 50, D, seed=4)
-    k = _randn(2, 3, 70, D, seed=5)
-    v = _randn(2, 3, 70, D, seed=6)
+def test_output_is_token_major_view(head_dim):
+    q = _randn(2, 3, 50, head_dim, seed=4)
+    k = _randn(2, 3, 70, head_dim, seed=5)
+    v = _randn(2, 3, 70, head_dim, seed=6)
     out = ck.bf16_attention(q, k, v)
-    assert out.shape == (2, 3, 50, D)
+    assert out.shape == (2, 3, 50, head_dim)
     assert out.transpose(1, 2).is_contiguous()
 
 
 @requires_kernel
 @head_dims
-def test_strided_fused_projection_in_place(D):
+def test_strided_fused_projection_in_place(head_dim):
     """q/k/v as views of one [B, L, 3*H*D] projection: read in place, same answer."""
     batch, heads, length = 1, 4, 300
-    qkv = _randn(batch, length, 3 * heads * D, seed=7)
-    q, k, v = qkv.view(batch, length, 3, heads, D).permute(2, 0, 3, 1, 4)
+    qkv = _randn(batch, length, 3 * heads * head_dim, seed=7)
+    q, k, v = qkv.view(batch, length, 3, heads, head_dim).permute(2, 0, 3, 1, 4)
     out = ck.bf16_attention(q, k, v)
     _check(out, q, k, v)
     torch.testing.assert_close(out, ck.bf16_attention(q.contiguous(), k.contiguous(),
@@ -143,12 +143,12 @@ def test_strided_fused_projection_in_place(D):
 
 @requires_kernel
 @head_dims
-def test_packed_value_projection_in_place(D):
+def test_packed_value_projection_in_place(head_dim):
     """L-major q/k beside v as the transpose of its packed [B, L, H*D] projection."""
     batch, heads, length = 2, 3, 200
-    q = _randn(batch, heads, length, D, seed=23)
-    k = _randn(batch, heads, length, D, seed=24)
-    v = _randn(batch, length, heads * D, seed=25).view(batch, length, heads, D).transpose(1, 2)
+    q = _randn(batch, heads, length, head_dim, seed=23)
+    k = _randn(batch, heads, length, head_dim, seed=24)
+    v = _randn(batch, length, heads * head_dim, seed=25).view(batch, length, heads, head_dim).transpose(1, 2)
     out = ck.bf16_attention(q, k, v)
     _check(out, q, k, v)
     torch.testing.assert_close(out, ck.bf16_attention(q, k, v.contiguous()), rtol=0, atol=0)
@@ -156,30 +156,30 @@ def test_packed_value_projection_in_place(D):
 
 @requires_kernel
 @head_dims
-def test_misaligned_operand_is_copied(D):
-    base = _randn(1, 2, 40 * D + 4, seed=8)
-    q = base[..., 4:].view(1, 2, 40, D)          # 8-byte offset: not 16-byte aligned
-    k = _randn(1, 2, 40, D, seed=9)
-    v = _randn(1, 2, 40, D, seed=10)
+def test_misaligned_operand_is_copied(head_dim):
+    base = _randn(1, 2, 40 * head_dim + 4, seed=8)
+    q = base[..., 4:].view(1, 2, 40, head_dim)          # 8-byte offset: not 16-byte aligned
+    k = _randn(1, 2, 40, head_dim, seed=9)
+    v = _randn(1, 2, 40, head_dim, seed=10)
     _check(ck.bf16_attention(q, k, v), q, k, v)
 
 
 @requires_kernel
 @head_dims
-def test_key_prefix_crop_and_custom_scale(D):
-    q = _randn(1, 2, 96, D, seed=11)
-    k_full = _randn(1, 2, 128, D, seed=12)
-    v_full = _randn(1, 2, 128, D, seed=13)
+def test_key_prefix_crop_and_custom_scale(head_dim):
+    q = _randn(1, 2, 96, head_dim, seed=11)
+    k_full = _randn(1, 2, 128, head_dim, seed=12)
+    v_full = _randn(1, 2, 128, head_dim, seed=13)
     k, v = k_full[..., :90, :], v_full[..., :90, :]
     _check(ck.bf16_attention(q, k, v, scale=0.03), q, k, v, scale=0.03)
 
 
 @requires_kernel
 @head_dims
-def test_large_logits_stay_finite(D):
-    q = _randn(1, 2, 128, D, scale=8.0, seed=14)
-    k = _randn(1, 2, 160, D, scale=8.0, seed=15)
-    v = _randn(1, 2, 160, D, seed=16)
+def test_large_logits_stay_finite(head_dim):
+    q = _randn(1, 2, 128, head_dim, scale=8.0, seed=14)
+    k = _randn(1, 2, 160, head_dim, scale=8.0, seed=15)
+    v = _randn(1, 2, 160, head_dim, seed=16)
     out = ck.bf16_attention(q, k, v)
     assert torch.isfinite(out).all()
     _check(out, q, k, v)
@@ -188,20 +188,20 @@ def test_large_logits_stay_finite(D):
 @requires_kernel
 def test_batch_beyond_one_grid():
     """batch * heads past the 65535 grid rows goes out in slices: every slice is written."""
-    D, batch, heads, length = 128, 4100, 16, 3
-    q = _randn(batch, heads, length, D, seed=26)
-    k = _randn(batch, heads, length, D, seed=27)
-    v = _randn(batch, heads, length, D, seed=28)
+    head_dim, batch, heads, length = 128, 4100, 16, 3
+    q = _randn(batch, heads, length, head_dim, seed=26)
+    k = _randn(batch, heads, length, head_dim, seed=27)
+    v = _randn(batch, heads, length, head_dim, seed=28)
     _check(ck.bf16_attention(q, k, v), q, k, v)
 
 
 @requires_kernel
 @head_dims
 @pytest.mark.parametrize("dynamic", [False, True])
-def test_compiles_without_graph_break(D, dynamic):
-    q = _randn(1, 2, 80, D, seed=17)
-    k = _randn(1, 2, 80, D, seed=18)
-    v = _randn(1, 2, 80, D, seed=19)
+def test_compiles_without_graph_break(head_dim, dynamic):
+    q = _randn(1, 2, 80, head_dim, seed=17)
+    k = _randn(1, 2, 80, head_dim, seed=18)
+    v = _randn(1, 2, 80, head_dim, seed=19)
 
     def fn(q, k, v):
         out = ck.bf16_attention(q * 1.0, k, v)
@@ -216,10 +216,10 @@ def test_compiles_without_graph_break(D, dynamic):
 @pytest.mark.parametrize("bad", ["dtype", "head_dim", "mixed_dims", "heads", "scale",
                                  "empty_keys"])
 def test_rejects_unsupported_inputs(bad):
-    D = 256
-    q = _randn(1, 4, 16, D, seed=20)
-    k = _randn(1, 4, 16, D, seed=21)
-    v = _randn(1, 4, 16, D, seed=22)
+    head_dim = 256
+    q = _randn(1, 4, 16, head_dim, seed=20)
+    k = _randn(1, 4, 16, head_dim, seed=21)
+    v = _randn(1, 4, 16, head_dim, seed=22)
     kwargs = {}
     if bad == "dtype":
         q = q.half()
@@ -239,10 +239,10 @@ def test_rejects_unsupported_inputs(bad):
 
 @requires_kernel
 @head_dims
-def test_out_buffer_written_in_place(D):
-    q, k, v = (_randn(1, 4, 96, D, seed=s) for s in (1, 2, 3))
+def test_out_buffer_written_in_place(head_dim):
+    q, k, v = (_randn(1, 4, 96, head_dim, seed=s) for s in (1, 2, 3))
     expected = ck.bf16_attention(q, k, v)
-    out = torch.empty(1, 96, 4, D, device="cuda", dtype=torch.bfloat16)
+    out = torch.empty(1, 96, 4, head_dim, device="cuda", dtype=torch.bfloat16)
     got = ck.bf16_attention(q, k, v, out=out)
     assert got.data_ptr() == out.data_ptr() and got.shape == expected.shape
     assert torch.equal(got, expected)
@@ -250,13 +250,13 @@ def test_out_buffer_written_in_place(D):
 
 @requires_kernel
 @head_dims
-def test_out_token_slices_assemble_without_concatenation(D):
+def test_out_token_slices_assemble_without_concatenation(head_dim):
     """Segments of one sequence written into slices of the joint [B, N, H*D] output."""
     heads, n, split = 2, 160, 40
-    q, k, v = (_randn(1, heads, n, D, seed=s) for s in (4, 5, 6))
-    joint = torch.full((1, n, heads * D), float("nan"), device="cuda", dtype=torch.bfloat16)
+    q, k, v = (_randn(1, heads, n, head_dim, seed=s) for s in (4, 5, 6))
+    joint = torch.full((1, n, heads * head_dim), float("nan"), device="cuda", dtype=torch.bfloat16)
     for start, end in ((0, split), (split, n)):
-        view = joint[:, start:end].view(1, end - start, heads, D)
+        view = joint[:, start:end].view(1, end - start, heads, head_dim)
         ck.bf16_attention(q[:, :, start:end], k[:, :, :end], v[:, :, :end], out=view)
     for start, end in ((0, split), (split, n)):
         ref = ck.bf16_attention(q[:, :, start:end], k[:, :, :end], v[:, :, :end])
@@ -265,11 +265,11 @@ def test_out_token_slices_assemble_without_concatenation(D):
 
 @requires_kernel
 def test_out_buffer_the_kernel_cannot_address_is_copied_into():
-    D = 128
-    q, k, v = (_randn(1, 2, 64, D, seed=s) for s in (7, 8, 9))
+    head_dim = 128
+    q, k, v = (_randn(1, 2, 64, head_dim, seed=s) for s in (7, 8, 9))
     expected = ck.bf16_attention(q, k, v)
-    flat = torch.zeros(64 * 2 * D + 1, device="cuda", dtype=torch.bfloat16)
-    out = flat[1:].view(1, 64, 2, D)  # 2-byte offset: not 16-byte aligned
+    flat = torch.zeros(64 * 2 * head_dim + 1, device="cuda", dtype=torch.bfloat16)
+    out = flat[1:].view(1, 64, 2, head_dim)  # 2-byte offset: not 16-byte aligned
     got = ck.bf16_attention(q, k, v, out=out)
     assert got.data_ptr() == out.data_ptr()
     assert torch.equal(got, expected) and flat[0].item() == 0
@@ -290,14 +290,14 @@ def test_out_buffer_is_validated(bad):
 
 @requires_kernel
 def test_out_buffer_compiles_without_graph_break():
-    D, heads, n, split = 128, 2, 96, 32
-    q, k, v = (_randn(1, heads, n, D, seed=s) for s in (11, 12, 13))
+    head_dim, heads, n, split = 128, 2, 96, 32
+    q, k, v = (_randn(1, heads, n, head_dim, seed=s) for s in (11, 12, 13))
 
     def segments(q, k, v):
-        joint = q.new_empty(1, n, heads * D)
+        joint = q.new_empty(1, n, heads * head_dim)
         for start, end in ((0, split), (split, n)):
             ck.bf16_attention(q[:, :, start:end], k[:, :, :end], v[:, :, :end],
-                              out=joint[:, start:end].view(1, end - start, heads, D))
+                              out=joint[:, start:end].view(1, end - start, heads, head_dim))
         return joint
 
     torch._dynamo.reset()
@@ -314,19 +314,19 @@ def test_a_scale_fp32_cannot_carry_is_refused(scale):
 
 @requires_kernel
 def test_out_with_overlapping_rows_is_refused():
-    D, heads, n = 128, 2, 64
-    q, k, v = (_randn(1, heads, n, D, seed=s) for s in (1, 2, 3))
-    row = torch.empty(1, 1, heads, D, device="cuda", dtype=torch.bfloat16)
+    head_dim, heads, n = 128, 2, 64
+    q, k, v = (_randn(1, heads, n, head_dim, seed=s) for s in (1, 2, 3))
+    row = torch.empty(1, 1, heads, head_dim, device="cuda", dtype=torch.bfloat16)
     with pytest.raises(ValueError, match="overlap"):
-        ck.bf16_attention(q, k, v, out=row.expand(1, n, heads, D))
+        ck.bf16_attention(q, k, v, out=row.expand(1, n, heads, head_dim))
 
 
 @requires_kernel
 @head_dims
-def test_out_over_its_own_value_rows_matches_a_separate_out(D):
+def test_out_over_its_own_value_rows_matches_a_separate_out(head_dim):
     heads, n = 2, 384
-    q, k = (_randn(1, heads, n, D, seed=s) for s in (4, 5))
-    buf = _randn(1, n, heads, D, seed=6)
+    q, k = (_randn(1, heads, n, head_dim, seed=s) for s in (4, 5))
+    buf = _randn(1, n, heads, head_dim, seed=6)
     v = buf.transpose(1, 2)                     # [1, H, n, D], read out of out's own storage
     expected = ck.bf16_attention(q, k, v.clone())
     got = ck.bf16_attention(q, k, v, out=buf)
@@ -335,10 +335,10 @@ def test_out_over_its_own_value_rows_matches_a_separate_out(D):
 
 @requires_kernel
 def test_sequences_past_the_32_bit_tile_arithmetic_are_refused():
-    D, heads = 128, 2
-    q = _randn(1, heads, 4, D)
-    kv = torch.zeros(1, heads, 1, D, device="cuda", dtype=torch.bfloat16)
-    kv = kv.expand(1, heads, 2**31 - 1, D)      # a broadcast view claims the length for free
+    head_dim, heads = 128, 2
+    q = _randn(1, heads, 4, head_dim)
+    kv = torch.zeros(1, heads, 1, head_dim, device="cuda", dtype=torch.bfloat16)
+    kv = kv.expand(1, heads, 2**31 - 1, head_dim)      # a broadcast view claims the length for free
     with pytest.raises(ValueError, match="longer than"):
         ck.bf16_attention(q, kv, kv)
 

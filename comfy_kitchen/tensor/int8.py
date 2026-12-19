@@ -402,7 +402,7 @@ def _int8_linear_multi_composite(x, weights, weight_scales, output_dtype_code, c
     outs = [
         torch.ops.comfy_kitchen.int8_linear(
             x, w, s, None, output_dtype_code, convrot, convrot_groupsize)
-        for w, s in zip(weights, weight_scales)
+        for w, s in zip(weights, weight_scales, strict=True)
     ]
     if swiglu:
         gate, up = outs
