@@ -303,3 +303,54 @@ def test_out_buffer_compiles_without_graph_break():
     torch._dynamo.reset()
     compiled = torch.compile(segments, fullgraph=True)
     assert torch.equal(compiled(q, k, v), segments(q, k, v))
+
+
+@pytest.mark.parametrize("scale", [3e38, 1e-50, 0.0, -1.0, float("inf"), float("nan")])
+def test_a_scale_fp32_cannot_carry_is_refused(scale):
+    q = torch.zeros(1, 2, 4, 128, dtype=torch.bfloat16)
+    with pytest.raises(ValueError, match="scale"):
+        ck.bf16_attention(q, q, q, scale=scale)
+
+
+@requires_kernel
+def test_out_with_overlapping_rows_is_refused():
+    D, heads, n = 128, 2, 64
+    q, k, v = (_randn(1, heads, n, D, seed=s) for s in (1, 2, 3))
+    row = torch.empty(1, 1, heads, D, device="cuda", dtype=torch.bfloat16)
+    with pytest.raises(ValueError, match="overlap"):
+        ck.bf16_attention(q, k, v, out=row.expand(1, n, heads, D))
+
+
+@requires_kernel
+@head_dims
+def test_out_over_its_own_value_rows_matches_a_separate_out(D):
+    heads, n = 2, 384
+    q, k = (_randn(1, heads, n, D, seed=s) for s in (4, 5))
+    buf = _randn(1, n, heads, D, seed=6)
+    v = buf.transpose(1, 2)                     # [1, H, n, D], read out of out's own storage
+    expected = ck.bf16_attention(q, k, v.clone())
+    got = ck.bf16_attention(q, k, v, out=buf)
+    assert torch.equal(got, expected)
+
+
+@requires_kernel
+def test_sequences_past_the_32_bit_tile_arithmetic_are_refused():
+    D, heads = 128, 2
+    q = _randn(1, heads, 4, D)
+    kv = torch.zeros(1, heads, 1, D, device="cuda", dtype=torch.bfloat16)
+    kv = kv.expand(1, heads, 2**31 - 1, D)      # a broadcast view claims the length for free
+    with pytest.raises(ValueError, match="longer than"):
+        ck.bf16_attention(q, kv, kv)
+
+
+@requires_kernel
+def test_launches_run_on_the_operands_device(monkeypatch):
+    import contextlib
+
+    from comfy_kitchen.backends import hip
+
+    t = torch.empty(1, device="cuda")
+    assert isinstance(hip._on_device(t), contextlib.nullcontext)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: t.device.index + 1)
+    guard = hip._on_device(t)
+    assert isinstance(guard, torch.cuda.device) and guard.idx == t.device.index

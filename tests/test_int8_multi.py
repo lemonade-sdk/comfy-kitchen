@@ -161,6 +161,76 @@ def test_fuses_follows_the_schedule_switch_and_the_fused_gate_up_halves(monkeypa
     assert not int8_linear_multi_fuses(x, (gate_up,), swiglu=True)
 
 
+@pytest.mark.skipif(not _gfx1151(), reason="the multi-weight kernel is gfx1151-only")
+@torch.inference_mode()
+@pytest.mark.parametrize(("value", "fuses"), [("1", False), ("10", False), ("0", True)])
+def test_fuses_reads_the_schedule_switch_as_the_launcher_does(monkeypatch, value, fuses):
+    from comfy_kitchen.backends import hip
+
+    x = _act(4096, 1024)
+    ws = [_weight(1024, 1024, 85 + i) for i in range(2)]
+    monkeypatch.setenv("COMFY_HIP_GFX1151_VARIANT17_DISABLE", value)
+    assert int8_linear_multi_fuses(x, ws) is fuses
+    proxy = _CountGemm(hip._C)
+    monkeypatch.setattr(hip, "_C", proxy)
+    int8_linear_multi(x, ws)
+    assert proxy.multi_served == int(fuses)
+
+
+class _NoLaunch:
+    """Proxy over the HIP extension that fails any quantization or GEMM launch, and can
+    hide symbols the way an extension built before them would."""
+
+    def __init__(self, real, missing=()):
+        self._real, self._missing = real, set(missing)
+
+    def __getattr__(self, name):
+        if name in self._missing:
+            raise AttributeError(name)
+        if name.startswith(("quantize", "int8_gemm")):
+            def launched(*args):
+                raise AssertionError(f"{name} launched")
+            return launched
+        return getattr(self._real, name)
+
+
+@pytest.mark.skipif(not _HIP, reason="requires the HIP backend")
+@torch.inference_mode()
+@pytest.mark.parametrize("cause", ["an extension without the multi kernel", "no matrix cores"])
+def test_hip_declines_before_quantizing(monkeypatch, cause):
+    from comfy_kitchen.backends import hip
+
+    x = _act(4096, 1024)
+    qdata, scales, convrot, gs = int8_linear_multi_operands(
+        [_weight(1024, 1024, 95 + i, convrot=False) for i in range(2)])
+    if cause == "no matrix cores":
+        monkeypatch.setattr(hip, "_gfx_arch", lambda device=None: "gfx1030")
+        monkeypatch.setattr(hip, "_C", _NoLaunch(hip._C))
+    else:
+        monkeypatch.setattr(hip, "_C", _NoLaunch(hip._C, missing=("int8_gemm_multi",)))
+    assert hip.int8_linear_multi(x, qdata, scales, torch.bfloat16, convrot, gs, False) is None
+
+
+@pytest.mark.skipif(not _HIP, reason="requires the HIP backend")
+@torch.inference_mode()
+def test_follows_the_registry_backend_choice(monkeypatch):
+    from comfy_kitchen.backends import hip
+    from comfy_kitchen.registry import registry
+
+    x = _act(1024, 1024)
+    ws = [_weight(512, 1024, 97 + i, convrot=False) for i in range(2)]
+
+    def entered(*args, **kwargs):
+        raise AssertionError("the HIP multi-weight path ran under another backend")
+
+    monkeypatch.setattr(hip, "int8_linear_multi", entered)
+    with registry.use_backend("eager"):
+        assert not int8_linear_multi_fuses(x, ws)
+        out = int8_linear_multi(x, ws)
+        ref = torch.cat([F.linear(x, w) for w in ws], dim=-1)
+    assert torch.equal(out, ref)
+
+
 @torch.inference_mode()
 def test_fuses_is_false_off_the_hip_device():
     ws = [_weight(1024, 1024, 90 + i, device="cpu") for i in range(2)]
